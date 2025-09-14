@@ -1,0 +1,3169 @@
+//server.js
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { createServer } from 'http';
+import { Server as SocketIOServer } from 'socket.io';
+import mongoose from 'mongoose';
+
+// Import routes
+import authRoutes from './routes/authRoutes.js';
+import customerRoutes from './routes/customerRoutes.js';
+import driverRoutes from './routes/driverRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import tripRoutes from './routes/tripRoutes.js';
+import vehicleRoutes from './routes/vehicleRoutes.js';
+import paymentRoutes from './routes/paymentRoutes.js';
+
+// Import middleware
+import { authMiddleware } from './middleware/authMiddleware.js';
+
+// Import services
+import { SocketService } from './services/socketService.js';
+import { PayPalService } from './services/paypalService.js';
+import { EmailService } from './services/emailService.js';
+import { CloudinaryService } from './services/cloudinaryService.js';
+
+// Load environment variables
+dotenv.config();
+
+const app = express();
+const server = createServer(app);
+const io = new SocketIOServer(server, {
+  cors: {
+    origin: process.env.FRONTEND_URL || "http://localhost:3000",
+    methods: ["GET", "POST"],
+    credentials: true
+  }
+});
+
+// Initialize services
+SocketService.initialize(io);
+PayPalService.initialize();
+EmailService.initialize();
+CloudinaryService.initialize();
+
+// Middleware
+app.use(cors({
+  origin: process.env.FRONTEND_URL || "http://localhost:3000",
+  credentials: true
+}));
+
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// Database connection
+const connectDB = async () => {
+  try {
+    await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/ride-sharing', {
+      useNewUrlParser: true,
+      useUnifiedTopology: true,
+    });
+    console.log('MongoDB connected successfully');
+  } catch (error) {
+    console.error('MongoDB connection failed:', error);
+    process.exit(1);
+  }
+};
+
+// Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/customer', authMiddleware, customerRoutes);
+app.use('/api/driver', authMiddleware, driverRoutes);
+app.use('/api/admin', authMiddleware, adminRoutes);
+app.use('/api/trips', authMiddleware, tripRoutes);
+app.use('/api/vehicles', authMiddleware, vehicleRoutes);
+app.use('/api/payments', authMiddleware, paymentRoutes);
+
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'OK', timestamp: new Date().toISOString() });
+});
+
+
+// Start server
+const PORT = process.env.PORT || 5000;
+
+const startServer = async () => {
+  await connectDB();
+  server.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT}`);
+  });
+};
+
+startServer();
+
+#env
+
+NODE_ENV=development
+PORT=5000
+MONGODB_URI=mongodb://localhost:27017/ride-sharing
+JWT_SECRET=your-super-secret-jwt-key-here
+FRONTEND_URL=http://localhost:3000
+
+# Email Configuration
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=coppercloud2023@gmail.com
+SMTP_PASS=dzdmkwwizmsfxsul
+
+# PayPal Configuration
+PAYPAL_CLIENT_ID=AXrs9Uhvo7fsKm-My6mrvJLbGG8vFVZGGCzMFhNcBvJbhN2WpM-namm7ezAK5Thq1TfpVXzecuae9W5v
+PAYPAL_CLIENT_SECRET=AXrs9Uhvo7fsKm-My6mrvJLbGG8vFVZGGCzMFhNcBvJbhN2WpM-namm7ezAK5Thq1TfpVXzecuae9W5v
+
+# File Upload (Cloudinary)
+CLOUDINARY_CLOUD_NAME=dpjymq0vc
+CLOUDINARY_API_KEY=362833423152188
+CLOUDINARY_API_SECRET=TN62a3jQgODFf5TVs-clcqXwMbw
+
+// utils/helpers.js
+import crypto from 'crypto';
+
+// Generate unique trip ID
+export const generateTripId = () => {
+  const timestamp = Date.now().toString(36);
+  const randomString = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `TRP${timestamp}${randomString}`;
+};
+
+// Calculate distance between two coordinates (Haversine formula)
+export const calculateDistance = (coord1, coord2) => {
+  const R = 6371; // Earth's radius in kilometers
+  
+  const lat1Rad = (coord1.latitude * Math.PI) / 180;
+  const lat2Rad = (coord2.latitude * Math.PI) / 180;
+  const deltaLatRad = ((coord2.latitude - coord1.latitude) * Math.PI) / 180;
+  const deltaLngRad = ((coord2.longitude - coord1.longitude) * Math.PI) / 180;
+  
+  const a = Math.sin(deltaLatRad / 2) * Math.sin(deltaLatRad / 2) +
+    Math.cos(lat1Rad) * Math.cos(lat2Rad) *
+    Math.sin(deltaLngRad / 2) * Math.sin(deltaLngRad / 2);
+    
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const distance = R * c;
+  
+  return Math.round(distance * 100) / 100; // Round to 2 decimal places
+};
+
+// Calculate fare based on vehicle type, distance, and time
+export const calculateFare = async (vehicleType, distance, timeInMinutes = 0) => {
+  // Base rates per vehicle type
+  const rates = {
+    bike: { baseFare: 20, perKm: 8, perMinute: 1 },
+    auto: { baseFare: 30, perKm: 10, perMinute: 1.5 },
+    mini: { baseFare: 50, perKm: 12, perMinute: 2 },
+    sedan: { baseFare: 80, perKm: 15, perMinute: 2.5 },
+    suv: { baseFare: 120, perKm: 18, perMinute: 3 }
+  };
+  
+  const rate = rates[vehicleType] || rates.mini;
+  
+  const baseFare = rate.baseFare;
+  const distanceFare = distance * rate.perKm;
+  const timeFare = timeInMinutes * rate.perMinute;
+  
+  const subtotal = baseFare + distanceFare + timeFare;
+  const tax = subtotal * 0.05; // 5% tax
+  const totalFare = Math.round(subtotal + tax);
+  
+  const platformCommission = Math.round(totalFare * 0.20); // 20% commission
+  const driverEarning = totalFare - platformCommission;
+  
+  return {
+    baseFare,
+    distanceFare: Math.round(distanceFare),
+    timeFare: Math.round(timeFare),
+    tax: Math.round(tax),
+    totalFare,
+    platformCommission,
+    driverEarning
+  };
+};
+
+//services/cloudinaryService.js
+import { v2 as cloudinary } from 'cloudinary';
+import multer from 'multer';
+import { CloudinaryStorage } from 'multer-storage-cloudinary';
+
+export class CloudinaryService {
+  static initialize() {
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET
+    });
+  }
+  
+  static getStorage(folder = 'ride-sharing') {
+    return new CloudinaryStorage({
+      cloudinary: cloudinary,
+      params: {
+        folder: folder,
+        allowed_formats: ['jpg', 'jpeg', 'png', 'pdf'],
+        transformation: [
+          { width: 1000, height: 1000, crop: 'limit', quality: 'auto' }
+        ]
+      }
+    });
+  }
+  
+  static uploadSingle(folder = 'ride-sharing') {
+    const storage = this.getStorage(folder);
+    return multer({ 
+      storage: storage,
+      limits: { fileSize: 5 * 1024 * 1024 }
+    }).single('file');
+  }
+  
+  static uploadMultiple(folder = 'ride-sharing', maxCount = 5) {
+    const storage = this.getStorage(folder);
+    return multer({ 
+      storage: storage,
+      limits: { fileSize: 5 * 1024 * 1024 }
+    }).array('files', maxCount);
+  }
+  
+  static async deleteFile(publicId) {
+    try {
+      const result = await cloudinary.uploader.destroy(publicId);
+      return { success: true, result };
+    } catch (error) {
+      console.error('Cloudinary delete error:', error);
+      throw new Error(`Failed to delete file: ${error.message}`);
+    }
+  }
+  
+  static getOptimizedUrl(publicId, options = {}) {
+    const defaultOptions = {
+      quality: 'auto',
+      fetch_format: 'auto'
+    };
+    
+    return cloudinary.url(publicId, { ...defaultOptions, ...options });
+  }
+}
+
+// services/emailService.js
+import nodemailer from 'nodemailer';
+
+export class EmailService {
+  static transporter = null;
+  
+  static initialize() {
+    this.transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: process.env.SMTP_PORT,
+      secure: false,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS
+      }
+    });
+  }
+  
+  static async sendEmail(to, subject, html, text = '') {
+    try {
+      const mailOptions = {
+        from: `"RideShare App" <${process.env.SMTP_USER}>`,
+        to,
+        subject,
+        text,
+        html
+      };
+      
+      await this.transporter.sendMail(mailOptions);
+      return { success: true };
+      
+    } catch (error) {
+      console.error('Email send error:', error);
+      throw new Error(`Failed to send email: ${error.message}`);
+    }
+  }
+  
+  // Send payment confirmation email
+  static async sendPaymentConfirmation(email, name, tripId, amount) {
+    const subject = 'Payment Confirmation - RideShare';
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <h2 style="color: #2c5aa0;">Payment Confirmation</h2>
+        <p>Dear ${name},</p>
+        <p>Your payment for trip <strong>${tripId}</strong> has been successfully processed.</p>
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
+          <h3 style="margin: 0 0 10px 0; color: #495057;">Payment Details</h3>
+          <p style="margin: 5px 0;"><strong>Trip ID:</strong> ${tripId}</p>
+          <p style="margin: 5px 0;"><strong>Amount:</strong> $${amount.toFixed(2)}</p>
+          <p style="margin: 5px 0;"><strong>Status:</strong> Completed</p>
+          <p style="margin: 5px 0;"><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
+        </div>
+        <p>Thank you for using RideShare!</p>
+        <p>Best regards,<br>The RideShare Team</p>
+      </div>
+    `;
+    
+    return await this.sendEmail(email, subject, html);
+  }
+  
+  // Send refund notification email
+  static async sendRefundNotification(email, name, tripId, amount, reason) {
+    const subject = 'Refund Processed - RideShare';
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <h2 style="color: #28a745;">Refund Processed</h2>
+        <p>Dear ${name},</p>
+        <p>Your refund for trip <strong>${tripId}</strong> has been processed successfully.</p>
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
+          <h3 style="margin: 0 0 10px 0; color: #495057;">Refund Details</h3>
+          <p style="margin: 5px 0;"><strong>Trip ID:</strong> ${tripId}</p>
+          <p style="margin: 5px 0;"><strong>Refund Amount:</strong> $${amount.toFixed(2)}</p>
+          <p style="margin: 5px 0;"><strong>Reason:</strong> ${reason || 'Trip cancellation'}</p>
+          <p style="margin: 5px 0;"><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
+        </div>
+        <p>The refund will appear in your account within 3-5 business days.</p>
+        <p>Best regards,<br>The RideShare Team</p>
+      </div>
+    `;
+    
+    return await this.sendEmail(email, subject, html);
+  }
+  
+  // Send trip confirmation email
+  static async sendTripConfirmation(email, name, tripDetails) {
+    const subject = 'Trip Booked Successfully - RideShare';
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <h2 style="color: #2c5aa0;">Trip Booked Successfully</h2>
+        <p>Dear ${name},</p>
+        <p>Your trip has been booked successfully. Here are the details:</p>
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0;">
+          <h3 style="margin: 0 0 10px 0; color: #495057;">Trip Details</h3>
+          <p style="margin: 5px 0;"><strong>Trip ID:</strong> ${tripDetails.tripId}</p>
+          <p style="margin: 5px 0;"><strong>Pickup:</strong> ${tripDetails.pickup}</p>
+          <p style="margin: 5px 0;"><strong>Destination:</strong> ${tripDetails.destination}</p>
+          <p style="margin: 5px 0;"><strong>Vehicle Type:</strong> ${tripDetails.vehicleType}</p>
+          <p style="margin: 5px 0;"><strong>Estimated Fare:</strong> $${tripDetails.estimatedFare}</p>
+        </div>
+        <p>We're finding a driver for you. You'll receive updates via the app.</p>
+        <p>Best regards,<br>The RideShare Team</p>
+      </div>
+    `;
+    
+    return await this.sendEmail(email, subject, html);
+  }
+}
+
+// services/paymentService.js
+import { Payment } from '../models/Payment.js';
+import { Trip } from '../models/Trip.js';
+import { Customer } from '../models/Customer.js';
+import { Driver } from '../models/Driver.js';
+import { PayPalService } from './paypalService.js';
+import { EmailService } from './emailService.js';
+import { SocketService } from './socketService.js';
+import { v4 as uuidv4 } from 'uuid';
+
+export class PaymentService {
+  
+  // Initialize payment for a trip
+  static async initializePayment(tripId, paymentMethod, metadata = {}) {
+    try {
+      const trip = await Trip.findOne({ tripId }).populate('customer driver');
+      if (!trip) throw new Error('Trip not found');
+      
+      if (trip.status !== 'completed') {
+        throw new Error('Trip must be completed before payment');
+      }
+      
+      // Check if payment already exists
+      const existingPayment = await Payment.findOne({ trip: trip._id });
+      if (existingPayment && existingPayment.status !== 'failed') {
+        throw new Error('Payment already processed for this trip');
+      }
+      
+      const paymentId = `PAY_${uuidv4().toUpperCase()}`;
+      const amount = trip.fare.totalFare;
+      
+      let paymentData = {
+        paymentId,
+        trip: trip._id,
+        customer: trip.customer._id,
+        driver: trip.driver._id,
+        amount,
+        paymentMethod,
+        metadata
+      };
+      
+      if (paymentMethod === 'paypal') {
+        // Create PayPal order
+        const paypalOrder = await PayPalService.createOrder(
+          amount,
+          'USD',
+          tripId,
+          `Payment for trip ${tripId}`
+        );
+        
+        paymentData.paypalOrderId = paypalOrder.orderId;
+        paymentData.status = 'pending';
+        
+        const payment = new Payment(paymentData);
+        await payment.save();
+        
+        return {
+          success: true,
+          paymentId,
+          paypalOrderId: paypalOrder.orderId,
+          approvalUrl: paypalOrder.approvalUrl,
+          amount
+        };
+        
+      } else if (paymentMethod === 'cash') {
+        paymentData.status = 'completed';
+        paymentData.completedAt = new Date();
+        
+        const payment = new Payment(paymentData);
+        await payment.save();
+        
+        // Update trip payment status
+        trip.paymentStatus = 'completed';
+        await trip.save();
+        
+        return {
+          success: true,
+          paymentId,
+          message: 'Cash payment recorded successfully'
+        };
+        
+      } else if (paymentMethod === 'wallet') {
+        return await this.processWalletPayment(trip, paymentData);
+      }
+      
+    } catch (error) {
+      throw new Error(`Payment initialization failed: ${error.message}`);
+    }
+  }
+  
+  // Process wallet payment
+  static async processWalletPayment(trip, paymentData) {
+    try {
+      const customer = await Customer.findById(trip.customer._id);
+      const amount = paymentData.amount;
+      
+      if (customer.walletBalance < amount) {
+        throw new Error('Insufficient wallet balance');
+      }
+      
+      // Deduct from customer wallet
+      customer.walletBalance -= amount;
+      await customer.save();
+      
+      // Create payment record
+      paymentData.status = 'completed';
+      paymentData.completedAt = new Date();
+      
+      const payment = new Payment(paymentData);
+      await payment.save();
+      
+      // Update trip payment status
+      await Trip.findByIdAndUpdate(trip._id, {
+        paymentStatus: 'completed'
+      });
+      
+      // Add to driver earnings (if applicable)
+      if (trip.driver) {
+        const driver = await Driver.findById(trip.driver._id);
+        driver.walletBalance += trip.fare.driverEarning;
+        await driver.save();
+      }
+      
+      return {
+        success: true,
+        paymentId: paymentData.paymentId,
+        message: 'Wallet payment processed successfully',
+        remainingBalance: customer.walletBalance
+      };
+      
+    } catch (error) {
+      throw new Error(`Wallet payment failed: ${error.message}`);
+    }
+  }
+  
+  // Complete PayPal payment
+  static async completePayPalPayment(orderId, payerId) {
+    try {
+      // Find payment by PayPal order ID
+      const payment = await Payment.findOne({ paypalOrderId: orderId })
+        .populate('trip customer driver');
+        
+      if (!payment) throw new Error('Payment not found');
+      
+      if (payment.status !== 'pending') {
+        throw new Error('Payment is not in pending state');
+      }
+      
+      // Capture the PayPal order
+      const captureResult = await PayPalService.captureOrder(orderId);
+      
+      if (!captureResult.success) {
+        throw new Error('Failed to capture PayPal payment');
+      }
+      
+      // Update payment record
+      payment.status = 'completed';
+      payment.paypalPaymentId = captureResult.captureId;
+      payment.paypalPayerId = payerId;
+      payment.completedAt = new Date();
+      payment.transactionFee = parseFloat(captureResult.amount.value) * 0.029 + 0.30; // PayPal fees
+      payment.netAmount = parseFloat(captureResult.amount.value) - payment.transactionFee;
+      
+      await payment.save();
+      
+      // Update trip payment status
+      await Trip.findByIdAndUpdate(payment.trip._id, {
+        paymentStatus: 'completed'
+      });
+      
+      // Add to driver earnings
+      if (payment.driver) {
+        const driver = await Driver.findById(payment.driver._id);
+        driver.walletBalance += payment.trip.fare.driverEarning;
+        await driver.save();
+      }
+      
+      // Send confirmation emails
+      await EmailService.sendPaymentConfirmation(
+        payment.customer.email,
+        payment.customer.name,
+        payment.trip.tripId,
+        payment.amount
+      );
+      
+      // Notify via socket
+      SocketService.emitToUser(payment.customer._id, 'payment_completed', {
+        tripId: payment.trip.tripId,
+        paymentId: payment.paymentId,
+        amount: payment.amount,
+        method: 'paypal'
+      });
+      
+      return {
+        success: true,
+        paymentId: payment.paymentId,
+        amount: payment.amount,
+        message: 'Payment completed successfully'
+      };
+      
+    } catch (error) {
+      // Update payment status to failed
+      await Payment.findOneAndUpdate(
+        { paypalOrderId: orderId },
+        { 
+          status: 'failed', 
+          failedAt: new Date() 
+        }
+      );
+      
+      throw new Error(`Payment completion failed: ${error.message}`);
+    }
+  }
+  
+  // Process refund
+  static async processRefund(paymentId, refundAmount, reason = '') {
+    try {
+      const payment = await Payment.findOne({ paymentId })
+        .populate('trip customer');
+        
+      if (!payment) throw new Error('Payment not found');
+      
+      if (payment.status !== 'completed') {
+        throw new Error('Can only refund completed payments');
+      }
+      
+      if (payment.refund && payment.refund.refundId) {
+        throw new Error('Payment already refunded');
+      }
+      
+      let refundResult;
+      
+      if (payment.paymentMethod === 'paypal') {
+        refundResult = await PayPalService.refundPayment(
+          payment.paypalPaymentId,
+          refundAmount,
+          'USD',
+          reason
+        );
+        
+        if (!refundResult.success) {
+          throw new Error('PayPal refund failed');
+        }
+        
+        payment.refund = {
+          refundId: refundResult.refundId,
+          amount: refundAmount,
+          reason,
+          refundedAt: new Date()
+        };
+        
+      } else if (payment.paymentMethod === 'wallet') {
+        // Add refund back to customer wallet
+        const customer = await Customer.findById(payment.customer._id);
+        customer.walletBalance += refundAmount;
+        await customer.save();
+        
+        payment.refund = {
+          refundId: `REF_${uuidv4().toUpperCase()}`,
+          amount: refundAmount,
+          reason,
+          refundedAt: new Date()
+        };
+      }
+      
+      payment.status = 'refunded';
+      await payment.save();
+      
+      // Send refund notification email
+      await EmailService.sendRefundNotification(
+        payment.customer.email,
+        payment.customer.name,
+        payment.trip.tripId,
+        refundAmount,
+        reason
+      );
+      
+      return {
+        success: true,
+        refundId: payment.refund.refundId,
+        amount: refundAmount,
+        message: 'Refund processed successfully'
+      };
+      
+    } catch (error) {
+      throw new Error(`Refund processing failed: ${error.message}`);
+    }
+  }
+  
+  // Get payment history for user
+  static async getPaymentHistory(userId, userType, page = 1, limit = 10) {
+    try {
+      const query = userType === 'customer' 
+        ? { customer: userId }
+        : { driver: userId };
+      
+      const payments = await Payment.find(query)
+        .populate('trip', 'tripId pickup.address destination.address')
+        .sort({ createdAt: -1 })
+        .limit(limit * 1)
+        .skip((page - 1) * limit);
+      
+      const total = await Payment.countDocuments(query);
+      
+      return {
+        success: true,
+        payments,
+        totalPages: Math.ceil(total / limit),
+        currentPage: page
+      };
+      
+    } catch (error) {
+      throw new Error(`Failed to get payment history: ${error.message}`);
+    }
+  }
+}
+
+// services/paypalService.js
+import pkg from '@paypal/paypal-server-sdk';
+const { Client, Environment } = pkg;
+import { v4 as uuidv4 } from 'uuid';
+
+export class PayPalService {
+  static client = null;
+  
+  static initialize() {
+    const environment = process.env.NODE_ENV === 'production' 
+      ? Environment.Live 
+      : Environment.Sandbox;
+    
+    this.client = new Client({
+      clientCredentialsAuthCredentials: {
+        oAuthClientId: process.env.PAYPAL_CLIENT_ID,
+        oAuthClientSecret: process.env.PAYPAL_CLIENT_SECRET
+      },
+      environment
+    });
+  }
+  
+  // Create PayPal order
+  static async createOrder(amount, currency = 'USD', tripId, description = 'Ride Payment') {
+    try {
+      const ordersController = this.client.ordersController;
+      
+      const request = {
+        body: {
+          intent: 'CAPTURE',
+          purchaseUnits: [{
+            referenceId: tripId,
+            amount: {
+              currencyCode: currency,
+              value: amount.toFixed(2)
+            },
+            description: description
+          }],
+          applicationContext: {
+            brandName: 'RideShare App',
+            landingPage: 'NO_PREFERENCE',
+            userAction: 'PAY_NOW',
+            returnUrl: `${process.env.FRONTEND_URL}/payment/success`,
+            cancelUrl: `${process.env.FRONTEND_URL}/payment/cancel`
+          }
+        },
+        prefer: 'return=representation'
+      };
+      
+      const response = await ordersController.ordersCreate(request);
+      
+      return {
+        success: true,
+        orderId: response.result.id,
+        approvalUrl: response.result.links.find(link => link.rel === 'approve').href,
+        order: response.result
+      };
+      
+    } catch (error) {
+      console.error('PayPal create order error:', error);
+      throw new Error(`Failed to create PayPal order: ${error.message}`);
+    }
+  }
+  
+  // Capture PayPal order
+  static async captureOrder(orderId) {
+    try {
+      const ordersController = this.client.ordersController;
+      
+      const request = {
+        id: orderId,
+        body: {},
+        prefer: 'return=representation'
+      };
+      
+      const response = await ordersController.ordersCapture(request);
+      
+      return {
+        success: true,
+        captureId: response.result.purchaseUnits[0].payments.captures[0].id,
+        status: response.result.status,
+        amount: response.result.purchaseUnits[0].payments.captures[0].amount,
+        capture: response.result
+      };
+      
+    } catch (error) {
+      console.error('PayPal capture order error:', error);
+      throw new Error(`Failed to capture PayPal order: ${error.message}`);
+    }
+  }
+  
+  // Refund payment
+  static async refundPayment(captureId, amount, currency = 'USD', reason = '') {
+    try {
+      const paymentsController = this.client.paymentsController;
+      
+      const request = {
+        id: captureId,
+        body: {
+          amount: {
+            value: amount.toFixed(2),
+            currencyCode: currency
+          },
+          noteToPayer: reason || 'Ride cancellation refund'
+        }
+      };
+      
+      const response = await paymentsController.capturesRefund(request);
+      
+      return {
+        success: true,
+        refundId: response.result.id,
+        status: response.result.status,
+        amount: response.result.amount,
+        refund: response.result
+      };
+      
+    } catch (error) {
+      console.error('PayPal refund error:', error);
+      throw new Error(`Failed to process PayPal refund: ${error.message}`);
+    }
+  }
+}
+
+//services/socketService.js
+import { Driver } from '../models/Driver.js';
+import { Trip } from '../models/Trip.js';
+
+export class SocketService {
+  static io = null;
+  static connectedUsers = new Map();
+  
+  static initialize(io) {
+    this.io = io;
+    
+    io.on('connection', (socket) => {
+      console.log('User connected:', socket.id);
+      
+      socket.on('join', (userId) => {
+        socket.join(userId);
+        this.connectedUsers.set(userId, socket.id);
+        console.log(`User ${userId} joined room`);
+      });
+      
+      socket.on('location_update', async (data) => {
+        const { driverId, latitude, longitude } = data;
+        
+        try {
+          await Driver.findByIdAndUpdate(driverId, {
+            'currentLocation.latitude': latitude,
+            'currentLocation.longitude': longitude,
+            'currentLocation.lastUpdated': new Date()
+          });
+          
+          const activeTrips = await Trip.find({
+            driver: driverId,
+            status: { $in: ['accepted', 'driver_arrived', 'in_progress'] }
+          });
+          
+          activeTrips.forEach(trip => {
+            this.emitToUser(trip.customer, 'driver_location_update', {
+              tripId: trip.tripId,
+              location: { latitude, longitude }
+            });
+          });
+          
+        } catch (error) {
+          console.error('Error updating driver location:', error);
+        }
+      });
+      
+      socket.on('disconnect', () => {
+        for (let [userId, socketId] of this.connectedUsers.entries()) {
+          if (socketId === socket.id) {
+            this.connectedUsers.delete(userId);
+            break;
+          }
+        }
+        console.log('User disconnected:', socket.id);
+      });
+    });
+  }
+  
+  static emitToUser(userId, event, data) {
+    if (this.io) {
+      this.io.to(userId.toString()).emit(event, data);
+    }
+  }
+  
+  static emitToAll(event, data) {
+    if (this.io) {
+      this.io.emit(event, data);
+    }
+  }
+}
+
+// services/tripService.js
+import { Trip } from '../models/Trip.js';
+import { Driver } from '../models/Driver.js';
+import { Vehicle } from '../models/Vehicle.js';
+import { Customer } from '../models/Customer.js';
+import { SocketService } from './socketService.js';
+import { EmailService } from './emailService.js';
+import { generateTripId, calculateDistance, calculateFare } from '../utils/helpers.js';
+
+export class TripService {
+  
+  // Book a new trip
+  static async bookTrip(customerId, tripData) {
+    try {
+      const { pickup, destination, vehicleType, paymentMethod } = tripData;
+      
+      // Get customer details
+      const customer = await Customer.findById(customerId);
+      if (!customer) throw new Error('Customer not found');
+      
+      // Generate unique trip ID
+      const tripId = generateTripId();
+      
+      // Calculate estimated distance and fare
+      const estimatedDistance = calculateDistance(
+        pickup.coordinates, 
+        destination.coordinates
+      );
+      
+      const estimatedFare = await calculateFare(vehicleType, estimatedDistance, 0);
+      
+      // Create trip
+      const trip = new Trip({
+        tripId,
+        customer: customerId,
+        pickup,
+        destination,
+        vehicleType,
+        paymentMethod,
+        estimatedDistance,
+        fare: estimatedFare,
+        status: 'requested'
+      });
+      
+      await trip.save();
+      
+      // Send trip confirmation email
+      await EmailService.sendTripConfirmation(
+        customer.email,
+        customer.name,
+        {
+          tripId,
+          pickup: pickup.address,
+          destination: destination.address,
+          vehicleType,
+          estimatedFare: estimatedFare.totalFare
+        }
+      );
+      
+      // Start searching for drivers
+      this.searchForDrivers(trip._id);
+      
+      return {
+        success: true,
+        tripId: trip.tripId,
+        estimatedFare: estimatedFare.totalFare,
+        message: 'Trip booked successfully. Searching for drivers...'
+      };
+      
+    } catch (error) {
+      throw new Error(`Failed to book trip: ${error.message}`);
+    }
+  }
+  
+  // Search for available drivers
+  static async searchForDrivers(tripId) {
+    try {
+      const trip = await Trip.findById(tripId).populate('customer');
+      if (!trip) throw new Error('Trip not found');
+      
+      // Update status to searching
+      trip.status = 'searching';
+      await trip.save();
+      
+      // Find nearby drivers
+      const nearbyDrivers = await Driver.find({
+        status: 'online',
+        isVerified: true,
+        currentLocation: {
+          $near: {
+            $geometry: {
+              type: 'Point',
+              coordinates: [
+                trip.pickup.coordinates.longitude,
+                trip.pickup.coordinates.latitude
+              ]
+            },
+            $maxDistance: 5000 // 5km radius
+          }
+        }
+      })
+      .populate('currentVehicle')
+      .limit(10);
+      
+      // Filter drivers by vehicle type
+      const availableDrivers = nearbyDrivers.filter(driver => 
+        driver.currentVehicle && 
+        driver.currentVehicle.vehicleType === trip.vehicleType &&
+        driver.currentVehicle.status === 'assigned'
+      );
+      
+      if (availableDrivers.length === 0) {
+        // No drivers found
+        trip.status = 'no_driver_found';
+        await trip.save();
+        
+        SocketService.emitToUser(trip.customer._id, 'trip_update', {
+          tripId: trip.tripId,
+          status: 'no_driver_found',
+          message: 'No drivers available at the moment'
+        });
+        
+        return;
+      }
+      
+      // Send trip requests to drivers
+      for (let driver of availableDrivers) {
+        SocketService.emitToUser(driver._id, 'trip_request', {
+          tripId: trip.tripId,
+          pickup: trip.pickup,
+          destination: trip.destination,
+          estimatedDistance: trip.estimatedDistance,
+          fare: trip.fare.totalFare,
+          customerName: trip.customer.name,
+          customerRating: trip.customer.rating
+        });
+      }
+      
+      // Set timeout for driver response (2 minutes)
+      setTimeout(async () => {
+        const updatedTrip = await Trip.findById(tripId);
+        if (updatedTrip && updatedTrip.status === 'searching') {
+          updatedTrip.status = 'no_driver_found';
+          await updatedTrip.save();
+          
+          SocketService.emitToUser(trip.customer._id, 'trip_update', {
+            tripId: trip.tripId,
+            status: 'no_driver_found',
+            message: 'No drivers accepted your request'
+          });
+        }
+      }, 120000); // 2 minutes
+      
+    } catch (error) {
+      console.error('Error searching for drivers:', error);
+    }
+  }
+  
+  // Driver accepts trip
+  static async acceptTrip(driverId, tripId) {
+    try {
+      const trip = await Trip.findOne({ tripId }).populate('customer');
+      if (!trip) throw new Error('Trip not found');
+      
+      if (trip.status !== 'searching') {
+        throw new Error('Trip is no longer available');
+      }
+      
+      const driver = await Driver.findById(driverId).populate('currentVehicle');
+      if (!driver) throw new Error('Driver not found');
+      
+      if (driver.status !== 'online') {
+        throw new Error('Driver is not available');
+      }
+      
+      // Update trip
+      trip.driver = driverId;
+      trip.vehicle = driver.currentVehicle._id;
+      trip.status = 'accepted';
+      trip.acceptedAt = new Date();
+      await trip.save();
+      
+      // Update driver status
+      driver.status = 'busy';
+      await driver.save();
+      
+      // Notify customer
+      SocketService.emitToUser(trip.customer._id, 'trip_update', {
+        tripId: trip.tripId,
+        status: 'accepted',
+        driver: {
+          name: driver.name,
+          phone: driver.phone,
+          rating: driver.rating,
+          currentLocation: driver.currentLocation
+        },
+        vehicle: {
+          registrationNumber: driver.currentVehicle.registrationNumber,
+          vehicleType: driver.currentVehicle.vehicleType,
+          brand: driver.currentVehicle.brand,
+          model: driver.currentVehicle.model,
+          color: driver.currentVehicle.color
+        },
+        estimatedArrival: 5 // minutes
+      });
+      
+      return {
+        success: true,
+        message: 'Trip accepted successfully'
+      };
+      
+    } catch (error) {
+      throw new Error(`Failed to accept trip: ${error.message}`);
+    }
+  }
+  
+  // Driver arrives at pickup location
+  static async driverArrived(driverId, tripId) {
+    try {
+      const trip = await Trip.findOne({ tripId, driver: driverId });
+      if (!trip) throw new Error('Trip not found');
+      
+      if (trip.status !== 'accepted') {
+        throw new Error('Invalid trip status');
+      }
+      
+      trip.status = 'driver_arrived';
+      trip.driverArrivedAt = new Date();
+      await trip.save();
+      
+      // Notify customer
+      SocketService.emitToUser(trip.customer, 'trip_update', {
+        tripId: trip.tripId,
+        status: 'driver_arrived',
+        message: 'Driver has arrived at pickup location'
+      });
+      
+      return { success: true, message: 'Driver arrived status updated' };
+      
+    } catch (error) {
+      throw new Error(`Failed to update driver arrival: ${error.message}`);
+    }
+  }
+  
+  // Start trip
+  static async startTrip(driverId, tripId, startLocation) {
+    try {
+      const trip = await Trip.findOne({ tripId, driver: driverId });
+      if (!trip) throw new Error('Trip not found');
+      
+      if (trip.status !== 'driver_arrived') {
+        throw new Error('Cannot start trip. Driver must arrive first');
+      }
+      
+      trip.status = 'in_progress';
+      trip.tripStartedAt = new Date();
+      await trip.save();
+      
+      // Update driver location
+      await Driver.findByIdAndUpdate(driverId, {
+        'currentLocation.latitude': startLocation.latitude,
+        'currentLocation.longitude': startLocation.longitude,
+        'currentLocation.lastUpdated': new Date()
+      });
+      
+      // Notify customer
+      SocketService.emitToUser(trip.customer, 'trip_update', {
+        tripId: trip.tripId,
+        status: 'in_progress',
+        message: 'Trip has started'
+      });
+      
+      return { success: true, message: 'Trip started successfully' };
+      
+    } catch (error) {
+      throw new Error(`Failed to start trip: ${error.message}`);
+    }
+  }
+  
+  // Complete trip
+  static async completeTrip(driverId, tripId, endLocation, actualDistance) {
+    try {
+      const trip = await Trip.findOne({ tripId, driver: driverId })
+        .populate('customer')
+        .populate('driver')
+        .populate('vehicle');
+        
+      if (!trip) throw new Error('Trip not found');
+      
+      if (trip.status !== 'in_progress') {
+        throw new Error('Trip is not in progress');
+      }
+      
+      // Calculate actual duration
+      const startTime = trip.tripStartedAt;
+      const endTime = new Date();
+      const actualDuration = Math.ceil((endTime - startTime) / (1000 * 60)); // in minutes
+      
+      // Calculate final fare
+      const finalFare = await calculateFare(
+        trip.vehicleType, 
+        actualDistance || trip.estimatedDistance, 
+        actualDuration
+      );
+      
+      // Update trip
+      trip.status = 'completed';
+      trip.tripEndedAt = endTime;
+      trip.actualDistance = actualDistance || trip.estimatedDistance;
+      trip.actualDuration = actualDuration;
+      trip.fare = finalFare;
+      trip.paymentStatus = trip.paymentMethod === 'cash' ? 'completed' : 'pending';
+      await trip.save();
+      
+      // Update driver status and stats
+      await Driver.findByIdAndUpdate(driverId, {
+        status: 'online',
+        $inc: { 
+          totalTrips: 1, 
+          totalEarnings: finalFare.driverEarning 
+        },
+        'currentLocation.latitude': endLocation.latitude,
+        'currentLocation.longitude': endLocation.longitude,
+        'currentLocation.lastUpdated': new Date()
+      });
+      
+      // Update customer stats
+      await Customer.findByIdAndUpdate(trip.customer._id, {
+        $inc: { 
+          totalTrips: 1, 
+          totalSpent: finalFare.totalFare 
+        }
+      });
+      
+      // Notify customer
+      SocketService.emitToUser(trip.customer._id, 'trip_update', {
+        tripId: trip.tripId,
+        status: 'completed',
+        finalFare: finalFare.totalFare,
+        distance: trip.actualDistance,
+        duration: trip.actualDuration,
+        message: 'Trip completed successfully'
+      });
+      
+      return {
+        success: true,
+        message: 'Trip completed successfully',
+        finalFare: finalFare.totalFare,
+        earnings: finalFare.driverEarning
+      };
+      
+    } catch (error) {
+      throw new Error(`Failed to complete trip: ${error.message}`);
+    }
+  }
+  
+  // Cancel trip
+  static async cancelTrip(userId, tripId, cancelledBy, reason) {
+    try {
+      const trip = await Trip.findOne({ tripId }).populate('customer driver');
+      if (!trip) throw new Error('Trip not found');
+      
+      if (['completed', 'cancelled'].includes(trip.status)) {
+        throw new Error('Trip cannot be cancelled');
+      }
+      
+      // Calculate cancellation fee
+      let cancellationFee = 0;
+      if (cancelledBy === 'customer' && ['accepted', 'driver_arrived'].includes(trip.status)) {
+        cancellationFee = 20; // Fixed cancellation fee
+      }
+      
+      // Update trip
+      trip.status = 'cancelled';
+      trip.cancellation = {
+        cancelledBy,
+        reason,
+        cancelledAt: new Date(),
+        cancellationFee
+      };
+      await trip.save();
+      
+      // Update driver status if assigned
+      if (trip.driver) {
+        await Driver.findByIdAndUpdate(trip.driver._id, {
+          status: 'online'
+        });
+        
+        // Notify driver
+        SocketService.emitToUser(trip.driver._id, 'trip_update', {
+          tripId: trip.tripId,
+          status: 'cancelled',
+          message: `Trip cancelled by ${cancelledBy}`
+        });
+      }
+      
+      // Notify customer
+      SocketService.emitToUser(trip.customer._id, 'trip_update', {
+        tripId: trip.tripId,
+        status: 'cancelled',
+        cancellationFee,
+        message: `Trip cancelled by ${cancelledBy}`
+      });
+      
+      return {
+        success: true,
+        message: 'Trip cancelled successfully',
+        cancellationFee
+      };
+      
+    } catch (error) {
+      throw new Error(`Failed to cancel trip: ${error.message}`);
+    }
+  }
+  
+  // Get trip details
+  static async getTripDetails(tripId, userId) {
+    try {
+      const trip = await Trip.findOne({ tripId })
+        .populate('customer', 'name phone rating')
+        .populate('driver', 'name phone rating currentLocation')
+        .populate('vehicle', 'registrationNumber vehicleType brand model color');
+        
+      if (!trip) throw new Error('Trip not found');
+      
+      return {
+        success: true,
+        trip
+      };
+      
+    } catch (error) {
+      throw new Error(`Failed to get trip details: ${error.message}`);
+    }
+  }
+}
+
+// routes/adminRoutes.js
+import express from 'express';
+import { Admin } from '../models/Admin.js';
+import { Driver } from '../models/Driver.js';
+import { Customer } from '../models/Customer.js';
+import { Trip } from '../models/Trip.js';
+import { Vehicle } from '../models/Vehicle.js';
+import { Payment } from '../models/Payment.js';
+
+const router = express.Router();
+
+// Get dashboard analytics
+router.get('/dashboard', async (req, res) => {
+  try {
+    const totalCustomers = await Customer.countDocuments();
+    const totalDrivers = await Driver.countDocuments();
+    const totalTrips = await Trip.countDocuments();
+    const totalRevenue = await Payment.aggregate([
+      { $match: { status: 'completed' } },
+      { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]);
+
+    res.json({
+      success: true,
+      analytics: {
+        totalCustomers,
+        totalDrivers,
+        totalTrips,
+        totalRevenue: totalRevenue[0]?.total || 0
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get all drivers
+router.get('/drivers', async (req, res) => {
+  try {
+    const { page = 1, limit = 10, status } = req.query;
+    const query = status ? { status } : {};
+    
+    const drivers = await Driver.find(query)
+      .populate('currentVehicle')
+      .select('-password')
+      .limit(limit * 1)
+      .skip((page - 1) * limit);
+    
+    const total = await Driver.countDocuments(query);
+    
+    res.json({
+      success: true,
+      drivers,
+      totalPages: Math.ceil(total / limit),
+      currentPage: page
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Approve/Reject driver
+router.patch('/drivers/:driverId/verify', async (req, res) => {
+  try {
+    const { driverId } = req.params;
+    const { isVerified } = req.body;
+    
+    const driver = await Driver.findByIdAndUpdate(
+      driverId,
+      { isVerified },
+      { new: true }
+    ).select('-password');
+    
+    res.json({
+      success: true,
+      message: `Driver ${isVerified ? 'approved' : 'rejected'} successfully`,
+      driver
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+export default router;
+
+// routes/authRoutes.js
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { Customer } from '../models/Customer.js';
+import { Driver } from '../models/Driver.js';
+import { Admin } from '../models/Admin.js';
+
+const router = express.Router();
+
+// Register Customer
+router.post('/register/customer',  async (req, res) => {
+  try {
+    const { name, email, phone, password } = req.body;
+    
+    // Check if user already exists
+    const existingUser = await Customer.findOne({ 
+      $or: [{ email }, { phone }] 
+    });
+    
+    if (existingUser) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'User already exists with this email or phone' 
+      });
+    }
+    
+    // Hash password
+    const hashedPassword = await bcrypt.hash(password, 12);
+    
+    // Create customer
+    const customer = new Customer({
+      name,
+      email,
+      phone,
+      password: hashedPassword
+    });
+    
+    await customer.save();
+    
+    // Generate JWT token
+    const token = jwt.sign(
+      { 
+        _id: customer._id, 
+        userType: 'customer' 
+      },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '30d' }
+    );
+    
+    res.status(201).json({
+      success: true,
+      message: 'Customer registered successfully',
+      token,
+      user: {
+        _id: customer._id,
+        name: customer.name,
+        email: customer.email,
+        phone: customer.phone,
+        userType: 'customer'
+      }
+    });
+    
+  } catch (error) {
+    res.status(500).json({ 
+      success: false, 
+      message: 'Registration failed', 
+      error: error.message 
+    });
+  }
+});
+
+// Register Driver
+router.post('/register/driver',  async (req, res) => {
+  try {
+    const { 
+      name, email, phone, password, 
+      licenseNumber, licenseExpiry, aadharNumber 
+    } = req.body;
+    
+    // Check if driver already exists
+    const existingDriver = await Driver.findOne({ 
+      $or: [{ email }, { phone }, { licenseNumber }] 
+    });
+    
+    if (existingDriver) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Driver already exists with this email, phone, or license number' 
+      });
+    }
+    
+    // Hash password
+    const hashedPassword = await bcrypt.hash(password, 12);
+    
+    // Create driver
+    const driver = new Driver({
+      name,
+      email,
+      phone,
+      password: hashedPassword,
+      licenseNumber,
+      licenseExpiry: new Date(licenseExpiry),
+      aadharNumber
+    });
+    
+    await driver.save();
+    
+    // Generate JWT token
+    const token = jwt.sign(
+      { 
+        _id: driver._id, 
+        userType: 'driver' 
+      },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '30d' }
+    );
+    
+    res.status(201).json({
+      success: true,
+      message: 'Driver registered successfully',
+      token,
+      user: {
+        _id: driver._id,
+        name: driver.name,
+        email: driver.email,
+        phone: driver.phone,
+        userType: 'driver',
+        isVerified: driver.isVerified
+      }
+    });
+    
+  } catch (error) {
+    res.status(500).json({ 
+      success: false, 
+      message: 'Driver registration failed', 
+      error: error.message 
+    });
+  }
+});
+
+// Login
+router.post('/login',  async (req, res) => {
+  try {
+    const { email, password, userType = 'customer' } = req.body;
+    
+    let user;
+    let Model;
+    
+    // Determine which model to use
+    switch (userType) {
+      case 'customer':
+        Model = Customer;
+        break;
+      case 'driver':
+        Model = Driver;
+        break;
+      case 'admin':
+        Model = Admin;
+        break;
+      default:
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Invalid user type' 
+        });
+    }
+    
+    // Find user
+    user = await Model.findOne({ email });
+    
+    if (!user) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid credentials' 
+      });
+    }
+    
+    // Check password
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    
+    if (!isPasswordValid) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid credentials' 
+      });
+    }
+    
+    // Check if account is active
+    if (!user.isActive) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Account is deactivated' 
+      });
+    }
+    
+    // Generate JWT token
+    const token = jwt.sign(
+      { 
+        _id: user._id, 
+        userType 
+      },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '30d' }
+    );
+    
+    // Remove password from response
+    const userResponse = user.toObject();
+    delete userResponse.password;
+    userResponse.userType = userType;
+    
+    res.json({
+      success: true,
+      message: 'Login successful',
+      token,
+      user: userResponse
+    });
+    
+  } catch (error) {
+    res.status(500).json({ 
+      success: false, 
+      message: 'Login failed', 
+      error: error.message 
+    });
+  }
+});
+
+// Get current user profile
+router.get('/profile', async (req, res) => {
+  try {
+    const token = req.header('Authorization')?.replace('Bearer ', '');
+    
+    if (!token) {
+      return res.status(401).json({ 
+        success: false, 
+        message: 'No token provided' 
+      });
+    }
+    
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key');
+    let user;
+    
+    switch (decoded.userType) {
+      case 'customer':
+        user = await Customer.findById(decoded._id).select('-password');
+        break;
+      case 'driver':
+        user = await Driver.findById(decoded._id)
+          .select('-password')
+          .populate('currentVehicle');
+        break;
+      case 'admin':
+        user = await Admin.findById(decoded._id).select('-password');
+        break;
+      default:
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Invalid user type' 
+        });
+    }
+    
+    if (!user) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'User not found' 
+      });
+    }
+    
+    const userResponse = user.toObject();
+    userResponse.userType = decoded.userType;
+    
+    res.json({
+      success: true,
+      user: userResponse
+    });
+    
+  } catch (error) {
+    res.status(401).json({ 
+      success: false, 
+      message: 'Invalid token' 
+    });
+  }
+});
+
+export default router;
+
+// routes/customerRoutes.js
+import express from 'express';
+import { Customer } from '../models/Customer.js';
+import { Trip } from '../models/Trip.js';
+import { CloudinaryService } from '../services/cloudinaryService.js';
+
+const router = express.Router();
+
+// Upload profile image
+router.post('/profile/upload', async (req, res) => {
+  try {
+    const uploadSingle = CloudinaryService.uploadSingle('customer-profiles');
+    
+    uploadSingle(req, res, async (err) => {
+      if (err) {
+        return res.status(400).json({
+          success: false,
+          message: err.message
+        });
+      }
+      
+      if (!req.file) {
+        return res.status(400).json({
+          success: false,
+          message: 'No file uploaded'
+        });
+      }
+      
+      const customer = await Customer.findByIdAndUpdate(
+        req.user._id,
+        { profileImage: req.file.path },
+        { new: true }
+      ).select('-password');
+      
+      res.json({
+        success: true,
+        message: 'Profile image uploaded successfully',
+        profileImage: req.file.path,
+        customer
+      });
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Update customer profile
+router.patch('/profile', async (req, res) => {
+  try {
+    const { name, preferences } = req.body;
+    const updateData = {};
+    
+    if (name) updateData.name = name;
+    if (preferences) updateData.preferences = preferences;
+    
+    const customer = await Customer.findByIdAndUpdate(
+      req.user._id,
+      updateData,
+      { new: true }
+    ).select('-password');
+    
+    res.json({
+      success: true,
+      message: 'Profile updated successfully',
+      customer
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Add/Update address
+router.post('/address', async (req, res) => {
+  try {
+    const { label, address, coordinates, isDefault } = req.body;
+    
+    const customer = await Customer.findById(req.user._id);
+    
+    // If this is default address, make others non-default
+    if (isDefault) {
+      customer.addresses.forEach(addr => addr.isDefault = false);
+    }
+    
+    customer.addresses.push({
+      label,
+      address,
+      coordinates,
+      isDefault: isDefault || customer.addresses.length === 0
+    });
+    
+    await customer.save();
+    
+    res.json({
+      success: true,
+      message: 'Address added successfully',
+      addresses: customer.addresses
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Get customer addresses
+router.get('/addresses', async (req, res) => {
+  try {
+    const customer = await Customer.findById(req.user._id).select('addresses');
+    
+    res.json({
+      success: true,
+      addresses: customer.addresses
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Delete address
+router.delete('/address/:addressId', async (req, res) => {
+  try {
+    const { addressId } = req.params;
+    
+    const customer = await Customer.findById(req.user._id);
+    customer.addresses = customer.addresses.filter(
+      addr => addr._id.toString() !== addressId
+    );
+    
+    await customer.save();
+    
+    res.json({
+      success: true,
+      message: 'Address deleted successfully',
+      addresses: customer.addresses
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Get wallet balance
+router.get('/wallet', async (req, res) => {
+  try {
+    const customer = await Customer.findById(req.user._id).select('walletBalance');
+    
+    res.json({
+      success: true,
+      walletBalance: customer.walletBalance
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Add money to wallet (would integrate with payment gateway)
+router.post('/wallet/add', async (req, res) => {
+  try {
+    const { amount } = req.body;
+    
+    if (!amount || amount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid amount'
+      });
+    }
+    
+    // In real implementation, process payment first
+    const customer = await Customer.findByIdAndUpdate(
+      req.user._id,
+      { $inc: { walletBalance: amount } },
+      { new: true }
+    ).select('walletBalance');
+    
+    res.json({
+      success: true,
+      message: 'Money added to wallet successfully',
+      walletBalance: customer.walletBalance
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+export default router;
+
+// routes/driverRoutes.js
+import express from 'express';
+import { Driver } from '../models/Driver.js';
+import { Trip } from '../models/Trip.js';
+import { TripService } from '../services/tripService.js';
+import { CloudinaryService } from '../services/cloudinaryService.js';
+
+const router = express.Router();
+
+// Upload driver documents
+router.post('/documents/upload', async (req, res) => {
+  try {
+    const uploadMultiple = CloudinaryService.uploadMultiple('driver-documents', 5);
+    
+    uploadMultiple(req, res, async (err) => {
+      if (err) {
+        return res.status(400).json({
+          success: false,
+          message: err.message
+        });
+      }
+      
+      if (!req.files || req.files.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'No files uploaded'
+        });
+      }
+      
+      const { documentType } = req.body;
+      const driver = await Driver.findById(req.user._id);
+      
+      if (!driver) {
+        return res.status(404).json({
+          success: false,
+          message: 'Driver not found'
+        });
+      }
+      
+      // Update driver documents based on type
+      const uploadedFiles = req.files.map(file => ({
+        url: file.path,
+        publicId: file.filename,
+        originalName: file.originalname
+      }));
+      
+      switch (documentType) {
+        case 'profilePhoto':
+          driver.documents.profilePhoto = uploadedFiles[0].url;
+          break;
+        case 'licensePhoto':
+          driver.documents.licensePhoto = uploadedFiles[0].url;
+          break;
+        case 'aadharPhoto':
+          driver.documents.aadharPhoto = uploadedFiles[0].url;
+          break;
+        case 'vehicleRC':
+          driver.documents.vehicleRC = uploadedFiles[0].url;
+          break;
+        case 'insurance':
+          driver.documents.insurance = uploadedFiles[0].url;
+          break;
+        default:
+          return res.status(400).json({
+            success: false,
+            message: 'Invalid document type'
+          });
+      }
+      
+      await driver.save();
+      
+      res.json({
+        success: true,
+        message: 'Documents uploaded successfully',
+        files: uploadedFiles,
+        documents: driver.documents
+      });
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Get driver documents
+router.get('/documents', async (req, res) => {
+  try {
+    const driver = await Driver.findById(req.user._id).select('documents');
+    
+    if (!driver) {
+      return res.status(404).json({
+        success: false,
+        message: 'Driver not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      documents: driver.documents
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Update bank details
+router.patch('/bank-details', async (req, res) => {
+  try {
+    const { accountNumber, ifscCode, accountHolderName } = req.body;
+    
+    if (!accountNumber || !ifscCode || !accountHolderName) {
+      return res.status(400).json({
+        success: false,
+        message: 'All bank details are required'
+      });
+    }
+    
+    const driver = await Driver.findByIdAndUpdate(
+      req.user._id,
+      {
+        bankDetails: {
+          accountNumber,
+          ifscCode,
+          accountHolderName
+        }
+      },
+      { new: true }
+    ).select('bankDetails');
+    
+    res.json({
+      success: true,
+      message: 'Bank details updated successfully',
+      bankDetails: driver.bankDetails
+    });
+    
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Update driver status (online/offline)
+router.patch('/status', async (req, res) => {
+  try {
+    const { status } = req.body;
+    
+    if (!['online', 'offline'].includes(status)) {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid status. Use online or offline' 
+      });
+    }
+    
+    const driver = await Driver.findByIdAndUpdate(
+      req.user._id, 
+      { status }, 
+      { new: true }
+    );
+    
+    res.json({
+      success: true,
+      message: `Driver status updated to ${status}`,
+      status: driver.status
+    });
+    
+  } catch (error) {
+    res.status(400).json({ 
+      success: false, 
+      message: error.message 
+    });
+  }
+});
+
+// Update driver location
+router.patch('/location', async (req, res) => {
+  try {
+    const { latitude, longitude, address } = req.body;
+    
+    const driver = await Driver.findByIdAndUpdate(
+      req.user._id,
+      {
+        currentLocation: {
+          latitude,
+          longitude,
+          address,
+          lastUpdated: new Date()
+        }
+      },
+      { new: true }
+    );
+    
+    res.json({
+      success: true,
+      message: 'Location updated successfully',
+      location: driver.currentLocation
+    });
+    
+  } catch (error) {
+    res.status(400).json({ 
+      success: false, 
+      message: error.message 
+    });
+  }
+});
+
+// Get active trip for driver
+router.get('/active-trip', async (req, res) => {
+  try {
+    const activeTrip = await Trip.findOne({
+      driver: req.user._id,
+      status: { $in: ['accepted', 'driver_arrived', 'in_progress'] }
+    })
+    .populate('customer', 'name phone rating')
+    .populate('vehicle', 'registrationNumber vehicleType brand model color');
+    
+    if (!activeTrip) {
+      return res.json({
+        success: true,
+        message: 'No active trip',
+        trip: null
+      });
+    }
+    
+    res.json({
+      success: true,
+      trip: activeTrip
+    });
+    
+  } catch (error) {
+    res.status(400).json({ 
+      success: false, 
+      message: error.message 
+    });
+  }
+});
+
+// Get driver earnings summary
+router.get('/earnings', async (req, res) => {
+  try {
+    const { period = 'today' } = req.query;
+    let startDate, endDate = new Date();
+    
+    switch (period) {
+      case 'today':
+        startDate = new Date();
+        startDate.setHours(0, 0, 0, 0);
+        break;
+      case 'week':
+        startDate = new Date();
+        startDate.setDate(startDate.getDate() - 7);
+        break;
+      case 'month':
+        startDate = new Date();
+        startDate.setMonth(startDate.getMonth() - 1);
+        break;
+      default:
+        startDate = new Date();
+        startDate.setHours(0, 0, 0, 0);
+    }
+    
+    const trips = await Trip.find({
+      driver: req.user._id,
+      status: 'completed',
+      tripEndedAt: { $gte: startDate, $lte: endDate }
+    });
+    
+    const totalEarnings = trips.reduce((sum, trip) => sum + trip.fare.driverEarning, 0);
+    const totalTrips = trips.length;
+    const totalDistance = trips.reduce((sum, trip) => sum + (trip.actualDistance || 0), 0);
+    
+    res.json({
+      success: true,
+      earnings: {
+        totalEarnings,
+        totalTrips,
+        totalDistance,
+        averageEarningPerTrip: totalTrips > 0 ? totalEarnings / totalTrips : 0,
+        period
+      }
+    });
+    
+  } catch (error) {
+    res.status(400).json({ 
+      success: false, 
+      message: error.message 
+    });
+  }
+});
+
+// Get driver trip history
+router.get('/trips', async (req, res) => {
+  try {
+    const { page = 1, limit = 10, status } = req.query;
+    const query = { driver: req.user._id };
+    
+    if (status) query.status = status;
+    
+    const trips = await Trip.find(query)
+      .populate('customer', 'name rating')
+      .populate('vehicle', 'registrationNumber vehicleType')
+      .sort({ createdAt: -1 })
+      .limit(limit * 1)
+      .skip((page - 1) * limit);
+    
+    const total = await Trip.countDocuments(query);
+    
+    res.json({
+      success: true,
+      trips,
+      totalPages: Math.ceil(total / limit),
+      currentPage: page
+    });
+    
+  } catch (error) {
+    res.status(400).json({ 
+      success: false, 
+      message: error.message 
+    });
+  }
+});
+
+export default router;
+
+// routes/paymentRoutes.js
+import express from 'express';
+import { Payment } from '../models/Payment.js';
+import { PaymentService } from '../services/paymentService.js';
+
+const router = express.Router();
+
+// Initialize payment
+router.post('/initialize', async (req, res) => {
+  try {
+    const { tripId, paymentMethod, metadata } = req.body;
+    
+    if (!tripId || !paymentMethod) {
+      return res.status(400).json({
+        success: false,
+        message: 'Trip ID and payment method are required'
+      });
+    }
+    
+    const result = await PaymentService.initializePayment(
+      tripId, 
+      paymentMethod, 
+      metadata
+    );
+    
+    res.json(result);
+    
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Complete PayPal payment
+router.post('/paypal/complete', async (req, res) => {
+  try {
+    const { orderId, payerId } = req.body;
+    
+    if (!orderId || !payerId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Order ID and Payer ID are required'
+      });
+    }
+    
+    const result = await PaymentService.completePayPalPayment(orderId, payerId);
+    res.json(result);
+    
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Process refund
+router.post('/refund', async (req, res) => {
+  try {
+    const { paymentId, amount, reason } = req.body;
+    
+    if (!paymentId || !amount) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment ID and amount are required'
+      });
+    }
+    
+    const result = await PaymentService.processRefund(paymentId, amount, reason);
+    res.json(result);
+    
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Get payment history
+router.get('/history', async (req, res) => {
+  try {
+    const { page = 1, limit = 10 } = req.query;
+    
+    const result = await PaymentService.getPaymentHistory(
+      req.user._id,
+      req.user.userType,
+      parseInt(page),
+      parseInt(limit)
+    );
+    
+    res.json(result);
+    
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// Get specific payment details
+router.get('/:paymentId', async (req, res) => {
+  try {
+    const { paymentId } = req.params;
+    
+    const payment = await Payment.findOne({ paymentId })
+      .populate('trip', 'tripId pickup.address destination.address')
+      .populate('customer', 'name email phone')
+      .populate('driver', 'name email phone');
+    
+    if (!payment) {
+      return res.status(404).json({
+        success: false,
+        message: 'Payment not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      payment
+    });
+    
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+// PayPal webhook endpoint (for production)
+router.post('/webhook/paypal', async (req, res) => {
+  try {
+    // Verify webhook signature (implement in production)
+    const eventType = req.body.event_type;
+    const resource = req.body.resource;
+    
+    switch (eventType) {
+      case 'PAYMENT.CAPTURE.COMPLETED':
+        // Handle successful payment
+        console.log('PayPal payment completed:', resource);
+        break;
+        
+      case 'PAYMENT.CAPTURE.DENIED':
+        // Handle failed payment
+        console.log('PayPal payment denied:', resource);
+        break;
+        
+      default:
+        console.log('Unhandled PayPal webhook event:', eventType);
+    }
+    
+    res.status(200).json({ success: true });
+    
+  } catch (error) {
+    console.error('PayPal webhook error:', error);
+    res.status(400).json({ success: false });
+  }
+});
+
+export default router;
+
+// routes/tripRoutes.js
+import express from 'express';
+import { Trip } from '../models/Trip.js';
+import { TripService } from '../services/tripService.js';
+
+const router = express.Router();
+
+// Book a new trip
+router.post('/book',  async (req, res) => {
+  try {
+    const result = await TripService.bookTrip(req.user._id, req.body);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Accept trip (driver)
+router.post('/accept', async (req, res) => {
+  try {
+    const { tripId } = req.body;
+    const result = await TripService.acceptTrip(req.user._id, tripId);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Driver arrived
+router.post('/arrived', async (req, res) => {
+  try {
+    const { tripId } = req.body;
+    const result = await TripService.driverArrived(req.user._id, tripId);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Start trip
+router.post('/start', async (req, res) => {
+  try {
+    const { tripId, startLocation } = req.body;
+    const result = await TripService.startTrip(req.user._id, tripId, startLocation);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Complete trip
+router.post('/complete', async (req, res) => {
+  try {
+    const { tripId, endLocation, actualDistance } = req.body;
+    const result = await TripService.completeTrip(req.user._id, tripId, endLocation, actualDistance);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Cancel trip
+router.post('/cancel', async (req, res) => {
+  try {
+    const { tripId, reason } = req.body;
+    const cancelledBy = req.user.userType || 'customer';
+    const result = await TripService.cancelTrip(req.user._id, tripId, cancelledBy, reason);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Get trip details
+router.get('/:tripId', async (req, res) => {
+  try {
+    const { tripId } = req.params;
+    const result = await TripService.getTripDetails(tripId, req.user._id);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// Get user's trip history
+router.get('/history/all', async (req, res) => {
+  try {
+    const { page = 1, limit = 10, status } = req.query;
+    const query = { customer: req.user._id };
+    
+    if (status) query.status = status;
+    
+    const trips = await Trip.find(query)
+      .populate('driver', 'name rating')
+      .populate('vehicle', 'registrationNumber vehicleType brand model')
+      .sort({ createdAt: -1 })
+      .limit(limit * 1)
+      .skip((page - 1) * limit);
+    
+    const total = await Trip.countDocuments(query);
+    
+    res.json({
+      success: true,
+      trips,
+      totalPages: Math.ceil(total / limit),
+      currentPage: page
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+export default router;
+
+// routes/vehicleRoutes.js
+import express from 'express';
+import { Vehicle } from '../models/Vehicle.js';
+import { Driver } from '../models/Driver.js';
+
+const router = express.Router();
+
+// Get all vehicles
+router.get('/', async (req, res) => {
+  try {
+    const { page = 1, limit = 10, vehicleType, status } = req.query;
+    const query = {};
+    
+    if (vehicleType) query.vehicleType = vehicleType;
+    if (status) query.status = status;
+    
+    const vehicles = await Vehicle.find(query)
+      .populate('currentDriver', 'name phone')
+      .limit(limit * 1)
+      .skip((page - 1) * limit);
+    
+    const total = await Vehicle.countDocuments(query);
+    
+    res.json({
+      success: true,
+      vehicles,
+      totalPages: Math.ceil(total / limit),
+      currentPage: page
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Add new vehicle
+router.post('/', async (req, res) => {
+  try {
+    const vehicleData = req.body;
+    
+    // Check if vehicle already exists
+    const existingVehicle = await Vehicle.findOne({ 
+      registrationNumber: vehicleData.registrationNumber.toUpperCase() 
+    });
+    
+    if (existingVehicle) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vehicle with this registration number already exists'
+      });
+    }
+    
+    const vehicle = new Vehicle(vehicleData);
+    await vehicle.save();
+    
+    res.status(201).json({
+      success: true,
+      message: 'Vehicle added successfully',
+      vehicle
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Assign vehicle to driver
+router.post('/assign', async (req, res) => {
+  try {
+    const { vehicleId, driverId } = req.body;
+    
+    const vehicle = await Vehicle.findById(vehicleId);
+    const driver = await Driver.findById(driverId);
+    
+    if (!vehicle || !driver) {
+      return res.status(404).json({
+        success: false,
+        message: 'Vehicle or Driver not found'
+      });
+    }
+    
+    if (vehicle.status !== 'available') {
+      return res.status(400).json({
+        success: false,
+        message: 'Vehicle is not available for assignment'
+      });
+    }
+    
+    // Unassign previous vehicle from driver if exists
+    if (driver.currentVehicle) {
+      await Vehicle.findByIdAndUpdate(driver.currentVehicle, {
+        status: 'available',
+        currentDriver: null
+      });
+    }
+    
+    // Assign new vehicle
+    vehicle.status = 'assigned';
+    vehicle.currentDriver = driverId;
+    await vehicle.save();
+    
+    driver.currentVehicle = vehicleId;
+    await driver.save();
+    
+    res.json({
+      success: true,
+      message: 'Vehicle assigned successfully',
+      vehicle,
+      driver: { _id: driver._id, name: driver.name }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+export default router;
+
+// models/Admin.js
+import mongoose from 'mongoose';
+
+const adminSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  email: { type: String, required: true, unique: true, lowercase: true },
+  password: { type: String, required: true, minlength: 6 },
+  role: { 
+    type: String, 
+    enum: ['super_admin', 'admin', 'moderator'], 
+    default: 'admin' 
+  },
+  permissions: [{
+    type: String,
+    enum: [
+      'manage_users', 'manage_drivers', 'manage_trips', 
+      'manage_payments', 'manage_vehicles', 'view_analytics',
+      'manage_admins', 'system_settings'
+    ]
+  }],
+  isActive: { type: Boolean, default: true },
+  lastLogin: Date,
+  createdBy: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Admin' 
+  }
+}, { timestamps: true });
+
+export const Admin = mongoose.model('Admin', adminSchema);
+
+// models/Customer.js
+import mongoose from 'mongoose';
+
+const customerSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  email: { type: String, required: true, unique: true, lowercase: true },
+  phone: { type: String, required: true, unique: true },
+  password: { type: String, required: true, minlength: 6 },
+  profileImage: { type: String, default: '' },
+  isActive: { type: Boolean, default: true },
+  isVerified: { type: Boolean, default: false },
+  
+  addresses: [{
+    label: String,
+    address: String,
+    coordinates: {
+      latitude: Number,
+      longitude: Number
+    },
+    isDefault: { type: Boolean, default: false }
+  }],
+  
+  preferences: {
+    preferredVehicleType: { type: String, enum: ['bike', 'auto', 'mini', 'sedan', 'suv'] },
+    preferredPaymentMethod: { type: String, enum: ['cash', 'card', 'wallet', 'upi'] }
+  },
+  
+  totalTrips: { type: Number, default: 0 },
+  totalSpent: { type: Number, default: 0 },
+  rating: { type: Number, default: 5.0, min: 1, max: 5 },
+  walletBalance: { type: Number, default: 0 }
+}, { timestamps: true });
+
+export const Customer = mongoose.model('Customer', customerSchema);
+
+
+// models/Driver.js
+import mongoose from 'mongoose';
+
+const driverSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  email: { type: String, required: true, unique: true, lowercase: true },
+  phone: { type: String, required: true, unique: true },
+  password: { type: String, required: true, minlength: 6 },
+  profileImage: { type: String, default: '' },
+  
+  licenseNumber: { type: String, required: true, unique: true },
+  licenseExpiry: { type: Date, required: true },
+  aadharNumber: { type: String, required: true },
+  
+  status: { 
+    type: String, 
+    enum: ['offline', 'online', 'busy', 'inactive'], 
+    default: 'offline' 
+  },
+  
+  currentLocation: {
+    latitude: { type: Number },
+    longitude: { type: Number },
+    address: String,
+    lastUpdated: { type: Date, default: Date.now }
+  },
+  
+  totalTrips: { type: Number, default: 0 },
+  totalEarnings: { type: Number, default: 0 },
+  rating: { type: Number, default: 5.0, min: 1, max: 5 },
+  completionRate: { type: Number, default: 100 },
+  
+  documents: {
+    profilePhoto: String,
+    licensePhoto: String,
+    aadharPhoto: String,
+    vehicleRC: String,
+    insurance: String
+  },
+  
+  isVerified: { type: Boolean, default: false },
+  currentVehicle: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Vehicle',
+    default: null 
+  },
+  
+  bankDetails: {
+    accountNumber: String,
+    ifscCode: String,
+    accountHolderName: String
+  },
+  
+  walletBalance: { type: Number, default: 0 }
+}, { timestamps: true });
+
+// Geospatial index for location-based queries
+driverSchema.index({ currentLocation: '2dsphere' });
+
+export const Driver = mongoose.model('Driver', driverSchema);
+
+
+// models/Payment.js
+import mongoose from 'mongoose';
+
+const paymentSchema = new mongoose.Schema({
+  paymentId: { type: String, unique: true, required: true },
+  trip: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Trip', 
+    required: true 
+  },
+  customer: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Customer', 
+    required: true 
+  },
+  driver: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Driver' 
+  },
+  
+  amount: { type: Number, required: true },
+  currency: { type: String, default: 'USD' },
+  
+  paymentMethod: { 
+    type: String, 
+    enum: ['cash', 'paypal', 'wallet'], 
+    required: true 
+  },
+  
+  status: { 
+    type: String, 
+    enum: ['pending', 'processing', 'completed', 'failed', 'cancelled', 'refunded'],
+    default: 'pending'
+  },
+  
+  // PayPal specific fields
+  paypalOrderId: String,
+  paypalPaymentId: String,
+  paypalPayerId: String,
+  
+  // Transaction details
+  transactionFee: { type: Number, default: 0 },
+  netAmount: Number,
+  
+  // Refund information
+  refund: {
+    refundId: String,
+    amount: Number,
+    reason: String,
+    refundedAt: Date
+  },
+  
+  // Timestamps
+  initiatedAt: { type: Date, default: Date.now },
+  completedAt: Date,
+  failedAt: Date,
+  
+  metadata: {
+    ipAddress: String,
+    userAgent: String,
+    deviceInfo: String
+  }
+}, { timestamps: true });
+
+// Indexes
+paymentSchema.index({ paymentId: 1 });
+paymentSchema.index({ trip: 1 });
+paymentSchema.index({ customer: 1 });
+paymentSchema.index({ status: 1 });
+
+export const Payment = mongoose.model('Payment', paymentSchema);
+
+// models/Trip.js
+import mongoose from 'mongoose';
+
+const tripSchema = new mongoose.Schema({
+  tripId: { type: String, unique: true, required: true },
+  
+  customer: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Customer', 
+    required: true 
+  },
+  driver: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Driver',
+    default: null 
+  },
+  vehicle: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Vehicle',
+    default: null 
+  },
+  
+  pickup: {
+    address: { type: String, required: true },
+    coordinates: {
+      latitude: { type: Number, required: true },
+      longitude: { type: Number, required: true }
+    }
+  },
+  
+  destination: {
+    address: { type: String, required: true },
+    coordinates: {
+      latitude: { type: Number, required: true },
+      longitude: { type: Number, required: true }
+    }
+  },
+  
+  requestedAt: { type: Date, default: Date.now },
+  acceptedAt: Date,
+  driverArrivedAt: Date,
+  tripStartedAt: Date,
+  tripEndedAt: Date,
+  
+  status: {
+    type: String,
+    enum: [
+      'requested', 'searching', 'accepted', 'driver_arrived', 
+      'in_progress', 'completed', 'cancelled', 'no_driver_found'
+    ],
+    default: 'requested'
+  },
+  
+  vehicleType: { 
+    type: String, 
+    enum: ['bike', 'auto', 'mini', 'sedan', 'suv'],
+    required: true 
+  },
+  
+  estimatedDistance: Number,
+  estimatedDuration: Number,
+  actualDistance: Number,
+  actualDuration: Number,
+  
+  fare: {
+    baseFare: { type: Number, default: 0 },
+    distanceFare: { type: Number, default: 0 },
+    timeFare: { type: Number, default: 0 },
+    totalFare: { type: Number, default: 0 },
+    platformCommission: { type: Number, default: 0 },
+    driverEarning: { type: Number, default: 0 }
+  },
+  
+  paymentMethod: { 
+    type: String, 
+    enum: ['cash', 'card', 'wallet', 'upi'],
+    default: 'cash'
+  },
+  paymentStatus: { 
+    type: String, 
+    enum: ['pending', 'completed', 'failed'],
+    default: 'pending'
+  },
+  
+  customerRating: {
+    rating: { type: Number, min: 1, max: 5 },
+    feedback: String,
+    ratedAt: Date
+  },
+  driverRating: {
+    rating: { type: Number, min: 1, max: 5 },
+    feedback: String,
+    ratedAt: Date
+  },
+  
+  cancellation: {
+    cancelledBy: { type: String, enum: ['customer', 'driver', 'admin'] },
+    reason: String,
+    cancelledAt: Date,
+    cancellationFee: { type: Number, default: 0 }
+  }
+}, { timestamps: true });
+
+// Indexes for performance
+tripSchema.index({ tripId: 1 });
+tripSchema.index({ customer: 1 });
+tripSchema.index({ driver: 1 });
+tripSchema.index({ status: 1 });
+tripSchema.index({ 'pickup.coordinates': '2dsphere' });
+
+export const Trip = mongoose.model('Trip', tripSchema);
+
+
+// models/Vehicle.js
+import mongoose from 'mongoose';
+
+const vehicleSchema = new mongoose.Schema({
+  registrationNumber: { type: String, required: true, unique: true, uppercase: true },
+  vehicleType: { 
+    type: String, 
+    required: true,
+    enum: ['bike', 'auto', 'mini', 'sedan', 'suv'] 
+  },
+  brand: { type: String, required: true },
+  model: { type: String, required: true },
+  year: { type: Number, required: true },
+  color: { type: String, required: true },
+  seatingCapacity: { type: Number, required: true },
+  
+  status: { 
+    type: String, 
+    enum: ['available', 'assigned', 'maintenance', 'inactive'], 
+    default: 'available' 
+  },
+  
+  currentDriver: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'Driver',
+    default: null 
+  },
+  
+  baseFare: { type: Number, required: true },
+  perKmRate: { type: Number, required: true },
+  perMinuteRate: { type: Number, required: true },
+  
+  isActive: { type: Boolean, default: true }
+}, { timestamps: true });
+
+export const Vehicle = mongoose.model('Vehicle', vehicleSchema);
+
+// middleware/authMiddleware.js
+import jwt from 'jsonwebtoken';
+import { Customer } from '../models/Customer.js';
+import { Driver } from '../models/Driver.js';
+import { Admin } from '../models/Admin.js';
+
+export const authMiddleware = async (req, res, next) => {
+try {
+const token = req.header('Authorization')?.replace('Bearer ', '');
+
+if (!token) {
+      return res.status(401).json({ 
+        success: false, 
+        message: 'Access denied. No token provided.' 
+      });
+    }
+    
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key');
+    
+    let user;
+    switch (decoded.userType) {
+      case 'customer':
+        user = await Customer.findById(decoded._id);
+        break;
+      case 'driver':
+        user = await Driver.findById(decoded._id);
+        break;
+      case 'admin':
+        user = await Admin.findById(decoded._id);
+        break;
+    }
+    
+    if (!user) {
+      return res.status(401).json({ 
+        success: false, 
+        message: 'Invalid token' 
+      });
+    }
+    
+    req.user = user;
+    req.user.userType = decoded.userType;
+    next();
+    
+  } catch (error) {
+    res.status(401).json({ 
+      success: false, 
+      message: 'Invalid token' 
+    });
+  }
+};
+
+// middleware/validation.js
+import Joi from 'joi';
+
+export const validateRegistration = (req, res, next) => {
+  const schema = Joi.object({
+    name: Joi.string().min(2).max(50).required(),
+    email: Joi.string().email().required(),
+    phone: Joi.string().pattern(/^[0-9]{10}$/).required(),
+    password: Joi.string().min(6).required(),
+    licenseNumber: Joi.string().when('$userType', {
+      is: 'driver',
+      then: Joi.required(),
+      otherwise: Joi.optional()
+    }),
+    licenseExpiry: Joi.date().when('$userType', {
+      is: 'driver',
+      then: Joi.required(),
+      otherwise: Joi.optional()
+    }),
+    aadharNumber: Joi.string().when('$userType', {
+      is: 'driver',
+      then: Joi.required(),
+      otherwise: Joi.optional()
+    })
+  });
+  
+  const { error } = schema.validate(req.body, { 
+    context: { userType: req.path.includes('driver') ? 'driver' : 'customer' }
+  });
+  
+  if (error) {
+    return res.status(400).json({ 
+      success: false, 
+      message: error.details[0].message 
+    });
+  }
+  
+  next();
+};
+
+export const validateLogin = (req, res, next) => {
+  const schema = Joi.object({
+    email: Joi.string().email().required(),
+    password: Joi.string().required(),
+    userType: Joi.string().valid('customer', 'driver', 'admin').optional()
+  });
+  
+  const { error } = schema.validate(req.body);
+  
+  if (error) {
+    return res.status(400).json({ 
+      success: false, 
+      message: error.details[0].message 
+    });
+  }
+  
+  next();
+};
+
+export const validateTrip = (req, res, next) => {
+  const schema = Joi.object({
+    pickup: Joi.object({
+      address: Joi.string().required(),
+      coordinates: Joi.object({
+        latitude: Joi.number().required(),
+        longitude: Joi.number().required()
+      }).required()
+    }).required(),
+    destination: Joi.object({
+      address: Joi.string().required(),
+      coordinates: Joi.object({
+        latitude: Joi.number().required(),
+        longitude: Joi.number().required()
+      }).required()
+    }).required(),
+    vehicleType: Joi.string().valid('bike', 'auto', 'mini', 'sedan', 'suv').required(),
+    paymentMethod: Joi.string().valid('cash', 'card', 'wallet', 'upi').required()
+  });
+  
+  const { error } = schema.validate(req.body);
+  
+  if (error) {
+    return res.status(400).json({ 
+      success: false, 
+      message: error.details[0].message 
+    });
+  }
+  
+  next();
+};
+
+// middleware/errorHandler.js
+export const errorHandler = (err, req, res, next) => {
+  console.error(err.stack);
+  
+  // Mongoose validation error
+  if (err.name === 'ValidationError') {
+    const errors = Object.values(err.errors).map(error => error.message);
+    return res.status(400).json({
+      success: false,
+      message: 'Validation Error',
+      errors
+    });
+  }
+  
+  // Mongoose duplicate key error
+  if (err.code === 11000) {
+    return res.status(400).json({
+      success: false,
+      message: 'Duplicate field value entered'
+    });
+  }
+  
+  // JWT errors
+  if (err.name === 'JsonWebTokenError') {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid token'
+    });
+  }
+  
+  res.status(500).json({
+    success: false,
+    message: 'Server Error'
+  });
+};
+
+
+{
+  "name": "rideshare-backend",
+  "version": "1.0.0",
+  "description": "Ride sharing application backend",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "seed": "node scripts/seedData.js"
+  },
+  "dependencies": {
+    "@paypal/paypal-server-sdk": "^1.1.0",
+    "bcryptjs": "^2.4.3",
+    "cloudinary": "^1.40.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
+    "joi": "^17.9.2",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^7.5.0",
+    "multer": "^1.4.5-lts.1",
+    "multer-storage-cloudinary": "^4.0.0",
+    "nodemailer": "^6.9.4",
+    "socket.io": "^4.7.2",
+    "uuid": "^9.0.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  }
+}
